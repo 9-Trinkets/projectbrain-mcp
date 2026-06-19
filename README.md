@@ -1,3 +1,5 @@
+[![MseeP.ai Security Assessment Badge](https://mseep.net/pr/9-trinkets-projectbrain-mcp-badge.png)](https://mseep.ai/app/9-trinkets-projectbrain-mcp)
+
 # ProjectBrain MCP
 ProjectBrain MCP is a Model Context Protocol (MCP) server for project planning and execution workflows.
 It exposes tools for tasks, decisions, facts, milestones, comments, and team messaging through a Streamable HTTP endpoint.
