@@ -1,14 +1,15 @@
 import contextlib
 import json
 import os
-import re
 from contextvars import ContextVar
 from typing import Any
 
 import jwt
 import sentry_sdk
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.responses import Response
 from starlette.routing import Route
 
 from runtime import MCPRuntimeConfig, MCPSettings, configure_runtime
@@ -83,7 +84,6 @@ class MCPAuthMiddleware:
         "resources/templates/list",
         "prompts/list",
     }
-    _METHOD_PATTERN = re.compile(rb'"method"\s*:\s*"([^"]+)"')
 
     def __init__(self, app):
         self.app = app
@@ -166,10 +166,14 @@ class MCPAuthMiddleware:
 
         method: str | None = None
         if scanned_body:
-            match = self._METHOD_PATTERN.search(bytes(scanned_body))
-            if match:
-                with contextlib.suppress(UnicodeDecodeError):
-                    method = match.group(1).decode()
+            # Parse actual JSON instead of regex matching so nested keys or
+            # JSON-RPC batch arrays cannot spoof a public discovery method.
+            try:
+                parsed = json.loads(bytes(scanned_body).decode("utf-8"))
+                if isinstance(parsed, dict) and isinstance(parsed.get("method"), str):
+                    method = parsed["method"]
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                method = None
 
         async def replay_receive():
             if buffered_messages:
@@ -239,7 +243,30 @@ async def lifespan(_app: FastAPI):
         yield
 
 
-app = FastAPI(title="ProjectBrain MCP", lifespan=lifespan, redirect_slashes=False)
+_IS_LOCAL = "localhost" in MCP_SERVER_URL or "127.0.0.1" in MCP_SERVER_URL
+
+
+class SecurityHeadersMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request: Request, call_next) -> Response:
+        response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        response.headers["Permissions-Policy"] = "camera=(), microphone=()"
+        if not _IS_LOCAL:
+            response.headers["Strict-Transport-Security"] = "max-age=63072000; includeSubDomains"
+        return response
+
+
+app = FastAPI(
+    title="ProjectBrain MCP",
+    lifespan=lifespan,
+    redirect_slashes=False,
+    docs_url="/docs" if _IS_LOCAL else None,
+    redoc_url="/redoc" if _IS_LOCAL else None,
+    openapi_url="/openapi.json" if _IS_LOCAL else None,
+)
+app.add_middleware(SecurityHeadersMiddleware)
 
 
 @app.get("/.well-known/oauth-protected-resource", include_in_schema=False)

@@ -96,3 +96,43 @@ async def test_extract_method_replay_delegates_after_buffered_messages():
     second = await replay_receive()
     assert first["type"] == "http.request"
     assert second["type"] == "http.disconnect"
+
+
+@pytest.mark.asyncio
+async def test_nested_public_method_cannot_bypass_auth():
+    """Nested JSON fields containing a public method name must not bypass auth."""
+    app = MCPAuthMiddleware(_echo_jsonrpc_app)
+    payload = {
+        "params": {"spoof": {"method": "ping"}},
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+    }
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post("/", json=payload)
+    assert response.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_jsonrpc_batch_with_public_method_cannot_bypass_auth():
+    """JSON-RPC batch arrays must not bypass auth even if the first item is public."""
+    app = MCPAuthMiddleware(_echo_jsonrpc_app)
+    payload = [
+        {"jsonrpc": "2.0", "id": 1, "method": "ping"},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call"},
+    ]
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post("/", json=payload)
+    assert response.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_mcp_app_returns_security_headers():
+    from api_adapter import app as mcp_fastapi_app
+
+    async with AsyncClient(transport=ASGITransport(app=mcp_fastapi_app), base_url="http://test") as client:
+        response = await client.get("/health")
+    assert response.status_code == 200
+    assert response.headers.get("x-content-type-options") == "nosniff"
+    assert response.headers.get("x-frame-options") == "DENY"
+    assert response.headers.get("referrer-policy") == "strict-origin-when-cross-origin"
